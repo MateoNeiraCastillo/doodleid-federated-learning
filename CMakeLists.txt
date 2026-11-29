@@ -10,3 +10,9 @@ add_compile_options(-Wall -Wextra)
 add_library(doodleid_nn src/nn/network.c)
 target_include_directories(doodleid_nn PUBLIC src/nn)
 target_link_libraries(doodleid_nn PUBLIC m)
+
+enable_testing()
+
+add_executable(test_network tests/test_network.c)
+target_link_libraries(test_network PRIVATE doodleid_nn)
+add_test(NAME network COMMAND test_network)
