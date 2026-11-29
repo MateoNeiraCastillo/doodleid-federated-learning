@@ -1,6 +1,8 @@
 #include "network.h"
 
 #include <math.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -176,4 +178,61 @@ float trainStep(Network *Net, const float *Input, int Label, float LearningRate)
     }
 
     return Loss;
+}
+
+int saveNetwork(const Network *Net, const char *Path)
+{
+    if (Net == NULL || Path == NULL) {
+        return -1;
+    }
+
+    FILE *File = fopen(Path, "wb");
+    if (File == NULL) {
+        return -1;
+    }
+
+    int32_t Count = Net->ParamCount;
+    int IsWritten = fwrite(&Count, sizeof(Count), 1, File) == 1
+                 && fwrite(Net->Params, sizeof(float), (size_t)Count, File) == (size_t)Count;
+
+    if (fclose(File) != 0 || !IsWritten) {
+        return -1;
+    }
+
+    return 0;
+}
+
+int loadNetwork(Network *Net, const char *Path)
+{
+    if (Net == NULL || Path == NULL) {
+        return -1;
+    }
+
+    FILE *File = fopen(Path, "rb");
+    if (File == NULL) {
+        return -1;
+    }
+
+    int32_t Count;
+    if (fread(&Count, sizeof(Count), 1, File) != 1 || Count != Net->ParamCount) {
+        fclose(File);
+        return -1;
+    }
+
+    float *Loaded = malloc((size_t)Count * sizeof(float));
+    if (Loaded == NULL) {
+        fclose(File);
+        return -1;
+    }
+
+    if (fread(Loaded, sizeof(float), (size_t)Count, File) != (size_t)Count) {
+        free(Loaded);
+        fclose(File);
+        return -1;
+    }
+
+    memcpy(Net->Params, Loaded, (size_t)Count * sizeof(float));
+    free(Loaded);
+    fclose(File);
+    return 0;
 }

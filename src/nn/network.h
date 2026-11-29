@@ -20,5 +20,7 @@ Network *createNetwork(int InputSize, int HiddenSize, int OutputSize);
 void freeNetwork(Network *Net);
 void predict(Network *Net, const float *Input, float *Probabilities);
 float trainStep(Network *Net, const float *Input, int Label, float LearningRate);
+int saveNetwork(const Network *Net, const char *Path);
+int loadNetwork(Network *Net, const char *Path);
 
 #endif
