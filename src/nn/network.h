@@ -13,6 +13,7 @@ typedef struct {
     float *Biases2;
     float *Hidden;
     float *Output;
+    float *HiddenDelta;
 } Network;
 
 Network *createNetwork(int InputSize, int HiddenSize, int OutputSize);

@@ -81,8 +81,10 @@ Network *createNetwork(int InputSize, int HiddenSize, int OutputSize)
     Net->Params = calloc((size_t)Net->ParamCount, sizeof(float));
     Net->Hidden = calloc((size_t)HiddenSize, sizeof(float));
     Net->Output = calloc((size_t)OutputSize, sizeof(float));
+    Net->HiddenDelta = calloc((size_t)HiddenSize, sizeof(float));
 
-    if (Net->Params == NULL || Net->Hidden == NULL || Net->Output == NULL) {
+    if (Net->Params == NULL || Net->Hidden == NULL
+        || Net->Output == NULL || Net->HiddenDelta == NULL) {
         freeNetwork(Net);
         return NULL;
     }
@@ -107,6 +109,7 @@ void freeNetwork(Network *Net)
     free(Net->Params);
     free(Net->Hidden);
     free(Net->Output);
+    free(Net->HiddenDelta);
     free(Net);
 }
 
@@ -118,4 +121,59 @@ void predict(Network *Net, const float *Input, float *Probabilities)
 
     forward(Net, Input);
     memcpy(Probabilities, Net->Output, (size_t)Net->OutputSize * sizeof(float));
+}
+
+float trainStep(Network *Net, const float *Input, int Label, float LearningRate)
+{
+    if (Net == NULL || Input == NULL || Label < 0 || Label >= Net->OutputSize) {
+        return -1.0f;
+    }
+
+    forward(Net, Input);
+
+    float Loss = -logf(fmaxf(Net->Output[Label], 1e-7f));
+
+    for (int i = 0; i < Net->OutputSize; i++) {
+        Net->Output[i] -= (i == Label) ? 1.0f : 0.0f;
+    }
+
+    for (int j = 0; j < Net->HiddenSize; j++) {
+        float Blame = 0.0f;
+
+        if (Net->Hidden[j] > 0.0f) {
+            for (int i = 0; i < Net->OutputSize; i++) {
+                Blame += Net->Weights2[i * Net->HiddenSize + j] * Net->Output[i];
+            }
+        }
+
+        Net->HiddenDelta[j] = Blame;
+    }
+
+    for (int i = 0; i < Net->OutputSize; i++) {
+        float *Row = Net->Weights2 + i * Net->HiddenSize;
+        float Delta = Net->Output[i];
+
+        for (int j = 0; j < Net->HiddenSize; j++) {
+            Row[j] -= LearningRate * Delta * Net->Hidden[j];
+        }
+
+        Net->Biases2[i] -= LearningRate * Delta;
+    }
+
+    for (int i = 0; i < Net->HiddenSize; i++) {
+        float *Row = Net->Weights1 + i * Net->InputSize;
+        float Delta = Net->HiddenDelta[i];
+
+        if (Delta == 0.0f) {
+            continue;
+        }
+
+        for (int j = 0; j < Net->InputSize; j++) {
+            Row[j] -= LearningRate * Delta * Input[j];
+        }
+
+        Net->Biases1[i] -= LearningRate * Delta;
+    }
+
+    return Loss;
 }
