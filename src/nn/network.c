@@ -2,6 +2,7 @@
 
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 static void initializeWeights(float *Weights, int Count, int FanIn)
 {
@@ -11,6 +12,53 @@ static void initializeWeights(float *Weights, int Count, int FanIn)
         float Random = (float)rand() / (float)RAND_MAX;
         Weights[i] = (Random * 2.0f - 1.0f) * Limit;
     }
+}
+
+static void softmax(float *Values, int Count)
+{
+    float Max = Values[0];
+    for (int i = 1; i < Count; i++) {
+        if (Values[i] > Max) {
+            Max = Values[i];
+        }
+    }
+
+    float Sum = 0.0f;
+    for (int i = 0; i < Count; i++) {
+        Values[i] = expf(Values[i] - Max);
+        Sum += Values[i];
+    }
+
+    for (int i = 0; i < Count; i++) {
+        Values[i] /= Sum;
+    }
+}
+
+static void forward(Network *Net, const float *Input)
+{
+    for (int i = 0; i < Net->HiddenSize; i++) {
+        const float *Row = Net->Weights1 + i * Net->InputSize;
+        float Sum = Net->Biases1[i];
+
+        for (int j = 0; j < Net->InputSize; j++) {
+            Sum += Row[j] * Input[j];
+        }
+
+        Net->Hidden[i] = Sum > 0.0f ? Sum : 0.0f;
+    }
+
+    for (int i = 0; i < Net->OutputSize; i++) {
+        const float *Row = Net->Weights2 + i * Net->HiddenSize;
+        float Sum = Net->Biases2[i];
+
+        for (int j = 0; j < Net->HiddenSize; j++) {
+            Sum += Row[j] * Net->Hidden[j];
+        }
+
+        Net->Output[i] = Sum;
+    }
+
+    softmax(Net->Output, Net->OutputSize);
 }
 
 Network *createNetwork(int InputSize, int HiddenSize, int OutputSize)
@@ -60,4 +108,14 @@ void freeNetwork(Network *Net)
     free(Net->Hidden);
     free(Net->Output);
     free(Net);
+}
+
+void predict(Network *Net, const float *Input, float *Probabilities)
+{
+    if (Net == NULL || Input == NULL || Probabilities == NULL) {
+        return;
+    }
+
+    forward(Net, Input);
+    memcpy(Probabilities, Net->Output, (size_t)Net->OutputSize * sizeof(float));
 }
