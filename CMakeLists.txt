@@ -11,6 +11,9 @@ add_library(doodleid_nn src/nn/network.c)
 target_include_directories(doodleid_nn PUBLIC src/nn)
 target_link_libraries(doodleid_nn PUBLIC m)
 
+add_library(doodleid_data src/data/dataset.c)
+target_include_directories(doodleid_data PUBLIC src/data)
+
 enable_testing()
 
 add_executable(test_network tests/test_network.c)
