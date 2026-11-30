@@ -5,6 +5,17 @@ project(DoodleID LANGUAGES C)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
+include(FetchContent)
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    raylib
+    GIT_REPOSITORY https://github.com/raysan5/raylib.git
+    GIT_TAG 5.5
+    GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(raylib)
+
 add_compile_options(-Wall -Wextra)
 
 find_package(Threads REQUIRED)
@@ -24,6 +35,9 @@ target_link_libraries(doodleid_server PRIVATE doodleid_nn doodleid_protocol Thre
 
 add_executable(doodleid_client src/client/client.c)
 target_link_libraries(doodleid_client PRIVATE doodleid_nn doodleid_data doodleid_protocol)
+
+add_executable(doodleid_draw src/app/draw.c)
+target_link_libraries(doodleid_draw PRIVATE raylib)
 
 add_executable(train_local tools/train_local.c)
 target_link_libraries(train_local PRIVATE doodleid_nn doodleid_data)
