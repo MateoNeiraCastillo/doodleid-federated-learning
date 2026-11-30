@@ -1,3 +1,4 @@
+#include "dashboard.h"
 #include "network.h"
 #include "protocol.h"
 
@@ -28,6 +29,8 @@ typedef struct {
     uint32_t SampleCount;
     float Accuracy;
     float *Params;
+    char Ip[INET_ADDRSTRLEN];
+    char People[DASHBOARD_TEXT_SIZE];
     pthread_t Thread;
 } Client;
 
@@ -38,12 +41,17 @@ struct Server {
     Network *Model;
     Client *Clients;
     int ClientCount;
+    int Joined;
     int PeopleCount;
     char (*Names)[PERSON_NAME_SIZE];
     int *ClaimedBy;
+    int Port;
     int Round;
     int RoundCount;
     int IsFinished;
+    DashboardPhase Phase;
+    int NetworkDone;
+    int Status;
 };
 
 static int parsePositive(const char *Text, int *Value)
@@ -264,6 +272,32 @@ static int claimPeople(Server *Owner, Person *People, uint32_t Count, int Id)
     return 0;
 }
 
+static void releasePeople(Server *Owner, int Id)
+{
+    for (int i = 0; i < Owner->PeopleCount; i++) {
+        if (Owner->ClaimedBy[i] == Id) {
+            Owner->ClaimedBy[i] = 0;
+            snprintf(Owner->Names[i], PERSON_NAME_SIZE, "Person %d", i + 1);
+        }
+    }
+}
+
+static void describePeople(const Server *Owner, const Person *People, uint32_t Count,
+                           char *Text, size_t TextSize)
+{
+    size_t Used = 0;
+    Text[0] = '\0';
+
+    for (uint32_t i = 0; i < Count && Used < TextSize; i++) {
+        int Written = snprintf(Text + Used, TextSize - Used, "%s%s",
+                               i == 0 ? "" : ", ", Owner->Names[People[i].Label]);
+        if (Written < 0) {
+            break;
+        }
+        Used += (size_t)Written;
+    }
+}
+
 static int saveNames(const Server *Owner, const char *Path)
 {
     FILE *File = fopen(Path, "w");
@@ -303,7 +337,7 @@ static int createListener(int Port)
     return Listener;
 }
 
-static int acceptLaptop(Server *Owner, int Listener, int Id)
+static int acceptLaptop(Server *Owner, int Listener, Client *Slot, int Id)
 {
     struct sockaddr_in Address;
     socklen_t Length = sizeof(Address);
@@ -324,11 +358,24 @@ static int acceptLaptop(Server *Owner, int Listener, int Id)
 
     int IsValid = receiveMessage(Socket, &Type, &Payload, &PayloadSize) == 0
                && Type == MESSAGE_JOIN
-               && parseJoin(Payload, PayloadSize, People, MAX_PEOPLE_PER_LAPTOP, &PeopleCount) == 0
-               && claimPeople(Owner, People, PeopleCount, Id) == 0
-               && sendWelcome(Socket, (uint32_t)Id, (uint32_t)Owner->PeopleCount) == 0;
-
+               && parseJoin(Payload, PayloadSize, People, MAX_PEOPLE_PER_LAPTOP, &PeopleCount) == 0;
     free(Payload);
+
+    if (IsValid) {
+        pthread_mutex_lock(&Owner->Lock);
+        IsValid = claimPeople(Owner, People, PeopleCount, Id) == 0;
+        if (IsValid) {
+            describePeople(Owner, People, PeopleCount, Slot->People, sizeof(Slot->People));
+        }
+        pthread_mutex_unlock(&Owner->Lock);
+    }
+
+    if (IsValid && sendWelcome(Socket, (uint32_t)Id, (uint32_t)Owner->PeopleCount) != 0) {
+        pthread_mutex_lock(&Owner->Lock);
+        releasePeople(Owner, Id);
+        pthread_mutex_unlock(&Owner->Lock);
+        IsValid = 0;
+    }
 
     if (!IsValid) {
         printf("Rejected a laptop with an invalid JOIN\n");
@@ -336,14 +383,8 @@ static int acceptLaptop(Server *Owner, int Listener, int Id)
         return -1;
     }
 
-    char Ip[INET_ADDRSTRLEN];
-    inet_ntop(AF_INET, &Address.sin_addr, Ip, sizeof(Ip));
-    printf("Laptop %d joined from %s with %u person(s)", Id, Ip, PeopleCount);
-    for (uint32_t i = 0; i < PeopleCount; i++) {
-        printf("%s %s", i == 0 ? ":" : ",", Owner->Names[People[i].Label]);
-    }
-    printf("\n");
-
+    inet_ntop(AF_INET, &Address.sin_addr, Slot->Ip, sizeof(Slot->Ip));
+    printf("Laptop %d joined from %s: %s\n", Id, Slot->Ip, Slot->People);
     return Socket;
 }
 
@@ -363,140 +404,204 @@ static int startThreads(Server *Owner, pthread_t *Coordinator)
     return -1;
 }
 
+static void finishNetwork(Server *Owner, int Status)
+{
+    pthread_mutex_lock(&Owner->Lock);
+    Owner->Phase = PHASE_FINISHED;
+    Owner->NetworkDone = 1;
+    Owner->Status = Status;
+    pthread_mutex_unlock(&Owner->Lock);
+}
+
+static void *networkThread(void *Argument)
+{
+    Server *Owner = Argument;
+
+    int Listener = createListener(Owner->Port);
+    if (Listener < 0) {
+        perror("Could not listen");
+        finishNetwork(Owner, 1);
+        return NULL;
+    }
+
+    printf("Waiting for %d laptop(s) on port %d...\n", Owner->ClientCount, Owner->Port);
+
+    int Joined = 0;
+    while (Joined < Owner->ClientCount) {
+        Client *Current = &Owner->Clients[Joined];
+
+        int Socket = acceptLaptop(Owner, Listener, Current, Joined + 1);
+        if (Socket < 0) {
+            continue;
+        }
+
+        pthread_mutex_lock(&Owner->Lock);
+        Current->Owner = Owner;
+        Current->Id = Joined + 1;
+        Current->Socket = Socket;
+        Current->IsActive = 1;
+        Joined++;
+        Owner->Joined = Joined;
+        pthread_mutex_unlock(&Owner->Lock);
+    }
+
+    close(Listener);
+
+    pthread_mutex_lock(&Owner->Lock);
+    Owner->Phase = PHASE_TRAINING;
+    pthread_mutex_unlock(&Owner->Lock);
+
+    pthread_t Coordinator;
+    int Failed = startThreads(Owner, &Coordinator);
+
+    if (Failed >= 0) {
+        fprintf(stderr, "Could not start threads\n");
+        pthread_mutex_lock(&Owner->Lock);
+        Owner->IsFinished = 1;
+        pthread_cond_broadcast(&Owner->RoundStarted);
+        pthread_mutex_unlock(&Owner->Lock);
+
+        for (int i = 0; i < Failed && i < Owner->ClientCount; i++) {
+            pthread_join(Owner->Clients[i].Thread, NULL);
+        }
+        for (int i = Failed; i < Owner->ClientCount; i++) {
+            close(Owner->Clients[i].Socket);
+        }
+
+        finishNetwork(Owner, 1);
+        return NULL;
+    }
+
+    pthread_join(Coordinator, NULL);
+    for (int i = 0; i < Owner->ClientCount; i++) {
+        pthread_join(Owner->Clients[i].Thread, NULL);
+    }
+
+    int Status = 1;
+    if (saveNetwork(Owner->Model, MODEL_PATH) == 0 && saveNames(Owner, NAMES_PATH) == 0) {
+        printf("Model saved to %s and names to %s\n", MODEL_PATH, NAMES_PATH);
+        Status = 0;
+    } else {
+        fprintf(stderr, "Could not save the model or the names\n");
+    }
+
+    finishNetwork(Owner, Status);
+    return NULL;
+}
+
+static void snapshot(void *Context, DashboardView *View)
+{
+    Server *Owner = Context;
+
+    pthread_mutex_lock(&Owner->Lock);
+    View->Phase = Owner->Phase;
+    View->ExpectedLaptops = Owner->ClientCount;
+    View->LaptopCount = Owner->Joined;
+
+    for (int i = 0; i < Owner->Joined; i++) {
+        const Client *Current = &Owner->Clients[i];
+        LaptopView *Laptop = &View->Laptops[i];
+        Laptop->Id = Current->Id;
+        Laptop->IsConnected = Current->IsActive;
+        snprintf(Laptop->Ip, sizeof(Laptop->Ip), "%s", Current->Ip);
+        snprintf(Laptop->People, sizeof(Laptop->People), "%s", Current->People);
+    }
+    pthread_mutex_unlock(&Owner->Lock);
+}
+
+static void freeServer(Server *Owner)
+{
+    if (Owner->Clients != NULL) {
+        for (int i = 0; i < Owner->ClientCount; i++) {
+            free(Owner->Clients[i].Params);
+        }
+    }
+
+    free(Owner->ClaimedBy);
+    free(Owner->Names);
+    free(Owner->Clients);
+    freeNetwork(Owner->Model);
+}
+
+static int allocateServer(Server *Owner)
+{
+    Owner->Model = createNetwork(IMAGE_SIZE, HIDDEN_SIZE, Owner->PeopleCount);
+    Owner->Clients = calloc((size_t)Owner->ClientCount, sizeof(Client));
+    Owner->Names = calloc((size_t)Owner->PeopleCount, sizeof(*Owner->Names));
+    Owner->ClaimedBy = calloc((size_t)Owner->PeopleCount, sizeof(int));
+
+    if (Owner->Model == NULL || Owner->Clients == NULL
+        || Owner->Names == NULL || Owner->ClaimedBy == NULL) {
+        return -1;
+    }
+
+    for (int i = 0; i < Owner->ClientCount; i++) {
+        Owner->Clients[i].Params = malloc((size_t)Owner->Model->ParamCount * sizeof(float));
+        if (Owner->Clients[i].Params == NULL) {
+            return -1;
+        }
+    }
+
+    for (int i = 0; i < Owner->PeopleCount; i++) {
+        snprintf(Owner->Names[i], PERSON_NAME_SIZE, "Person %d", i + 1);
+    }
+
+    return 0;
+}
+
 int main(int ArgumentCount, char **Arguments)
 {
-    int Port;
-    int ClientCount;
-    int PeopleCount;
-    int RoundCount;
+    Server Owner;
+    memset(&Owner, 0, sizeof(Owner));
 
     if (ArgumentCount != 5
-        || parsePositive(Arguments[1], &Port) != 0
-        || parsePositive(Arguments[2], &ClientCount) != 0
-        || parsePositive(Arguments[3], &PeopleCount) != 0
-        || parsePositive(Arguments[4], &RoundCount) != 0) {
-        fprintf(stderr, "Usage: %s <port> <laptops> <people> <rounds>\n", Arguments[0]);
+        || parsePositive(Arguments[1], &Owner.Port) != 0
+        || parsePositive(Arguments[2], &Owner.ClientCount) != 0
+        || parsePositive(Arguments[3], &Owner.PeopleCount) != 0
+        || parsePositive(Arguments[4], &Owner.RoundCount) != 0
+        || Owner.ClientCount > DASHBOARD_MAX_LAPTOPS) {
+        fprintf(stderr, "Usage: %s <port> <laptops (max %d)> <people> <rounds>\n",
+                Arguments[0], DASHBOARD_MAX_LAPTOPS);
         return 1;
     }
 
     signal(SIGPIPE, SIG_IGN);
     srand((unsigned)time(NULL));
 
-    Server Owner;
-    memset(&Owner, 0, sizeof(Owner));
-    Owner.ClientCount = ClientCount;
-    Owner.PeopleCount = PeopleCount;
-    Owner.RoundCount = RoundCount;
-    Owner.Model = createNetwork(IMAGE_SIZE, HIDDEN_SIZE, PeopleCount);
-    Owner.Clients = calloc((size_t)ClientCount, sizeof(Client));
-    Owner.Names = calloc((size_t)PeopleCount, sizeof(*Owner.Names));
-    Owner.ClaimedBy = calloc((size_t)PeopleCount, sizeof(int));
-
-    int Listener = -1;
-    int Joined = 0;
-    int Status = 1;
-    pthread_t Coordinator;
-
-    if (Owner.Model == NULL || Owner.Clients == NULL
-        || Owner.Names == NULL || Owner.ClaimedBy == NULL) {
+    if (allocateServer(&Owner) != 0) {
         fprintf(stderr, "Out of memory\n");
-        goto Cleanup;
+        freeServer(&Owner);
+        return 1;
     }
-
-    for (int i = 0; i < PeopleCount; i++) {
-        snprintf(Owner.Names[i], PERSON_NAME_SIZE, "Person %d", i + 1);
-    }
-
-    Listener = createListener(Port);
-    if (Listener < 0) {
-        perror("Could not listen");
-        goto Cleanup;
-    }
-
-    printf("Waiting for %d laptop(s) on port %d...\n", ClientCount, Port);
-
-    while (Joined < ClientCount) {
-        Client *Current = &Owner.Clients[Joined];
-
-        if (Current->Params == NULL) {
-            Current->Params = malloc((size_t)Owner.Model->ParamCount * sizeof(float));
-            if (Current->Params == NULL) {
-                fprintf(stderr, "Out of memory\n");
-                goto Cleanup;
-            }
-        }
-
-        int Socket = acceptLaptop(&Owner, Listener, Joined + 1);
-        if (Socket < 0) {
-            continue;
-        }
-
-        Current->Owner = &Owner;
-        Current->Id = Joined + 1;
-        Current->Socket = Socket;
-        Current->IsActive = 1;
-        Joined++;
-    }
-
-    close(Listener);
-    Listener = -1;
 
     pthread_mutex_init(&Owner.Lock, NULL);
     pthread_cond_init(&Owner.RoundStarted, NULL);
     pthread_cond_init(&Owner.UpdateReceived, NULL);
+    Owner.Phase = PHASE_WAITING;
 
-    int Failed = startThreads(&Owner, &Coordinator);
-    if (Failed >= 0) {
-        fprintf(stderr, "Could not start threads\n");
-        pthread_mutex_lock(&Owner.Lock);
-        Owner.IsFinished = 1;
-        pthread_cond_broadcast(&Owner.RoundStarted);
-        pthread_mutex_unlock(&Owner.Lock);
-
-        for (int i = 0; i < Failed && i < ClientCount; i++) {
-            pthread_join(Owner.Clients[i].Thread, NULL);
-        }
-        for (int i = Failed; i < ClientCount; i++) {
-            close(Owner.Clients[i].Socket);
-        }
-        Joined = 0;
-    } else {
-        pthread_join(Coordinator, NULL);
-        for (int i = 0; i < ClientCount; i++) {
-            pthread_join(Owner.Clients[i].Thread, NULL);
-        }
-        Joined = 0;
-
-        if (saveNetwork(Owner.Model, MODEL_PATH) == 0 && saveNames(&Owner, NAMES_PATH) == 0) {
-            printf("Model saved to %s and names to %s\n", MODEL_PATH, NAMES_PATH);
-            Status = 0;
-        } else {
-            fprintf(stderr, "Could not save the model or the names\n");
-        }
+    pthread_t NetworkThread;
+    if (pthread_create(&NetworkThread, NULL, networkThread, &Owner) != 0) {
+        fprintf(stderr, "Could not start the network thread\n");
+        freeServer(&Owner);
+        return 1;
     }
 
+    runDashboard(snapshot, &Owner);
+
+    pthread_mutex_lock(&Owner.Lock);
+    int IsDone = Owner.NetworkDone;
+    int Status = Owner.Status;
+    pthread_mutex_unlock(&Owner.Lock);
+
+    if (!IsDone) {
+        printf("Window closed before training finished, stopping the server\n");
+        return 1;
+    }
+
+    pthread_join(NetworkThread, NULL);
     pthread_cond_destroy(&Owner.UpdateReceived);
     pthread_cond_destroy(&Owner.RoundStarted);
     pthread_mutex_destroy(&Owner.Lock);
-
-Cleanup:
-    if (Listener >= 0) {
-        close(Listener);
-    }
-
-    for (int i = 0; i < Joined; i++) {
-        close(Owner.Clients[i].Socket);
-    }
-
-    if (Owner.Clients != NULL) {
-        for (int i = 0; i < ClientCount; i++) {
-            free(Owner.Clients[i].Params);
-        }
-    }
-
-    free(Owner.ClaimedBy);
-    free(Owner.Names);
-    free(Owner.Clients);
-    freeNetwork(Owner.Model);
+    freeServer(&Owner);
     return Status;
 }

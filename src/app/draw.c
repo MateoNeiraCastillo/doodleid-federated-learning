@@ -1,12 +1,10 @@
+#include "canvas.h"
 #include "dataset.h"
 #include "raylib.h"
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
-#define CANVAS_SIZE 280
-#define BRUSH_RADIUS 9.0f
 #define MARGIN 40
 #define WINDOW_WIDTH (CANVAS_SIZE + 2 * MARGIN)
 #define WINDOW_HEIGHT (CANVAS_SIZE + 2 * MARGIN + 60)
@@ -23,66 +21,15 @@ typedef enum {
     STAGE_DONE
 } Stage;
 
-static void clearCanvas(RenderTexture2D Canvas)
+static int saveDoodle(const Canvas *Board, int Label)
 {
-    BeginTextureMode(Canvas);
-    ClearBackground(WHITE);
-    EndTextureMode();
-}
-
-static int readInk(RenderTexture2D Canvas, unsigned char *Ink)
-{
-    Image Picture = LoadImageFromTexture(Canvas.texture);
-    if (Picture.data == NULL) {
-        return -1;
-    }
-
-    ImageFlipVertical(&Picture);
-    Color *Pixels = LoadImageColors(Picture);
-    UnloadImage(Picture);
-
-    if (Pixels == NULL) {
-        return -1;
-    }
-
-    for (int i = 0; i < CANVAS_SIZE * CANVAS_SIZE; i++) {
-        Ink[i] = (unsigned char)(255 - Pixels[i].r);
-    }
-
-    UnloadImageColors(Pixels);
-    return 0;
-}
-
-static int saveCurrentDoodle(RenderTexture2D Canvas, int Label)
-{
-    static unsigned char Ink[CANVAS_SIZE * CANVAS_SIZE];
     float Doodle[DOODLE_SIZE];
 
-    if (readInk(Canvas, Ink) != 0 || centerDoodle(Ink, CANVAS_SIZE, Doodle) != 0) {
+    if (readCanvasDoodle(Board, Doodle) != 0) {
         return -1;
     }
 
     return appendDoodle(DOODLES_PATH, Label, Doodle, DOODLE_SIZE);
-}
-
-static void paint(RenderTexture2D Canvas, Rectangle Area, Vector2 *LastPoint, int *WasDrawing)
-{
-    Vector2 Mouse = GetMousePosition();
-    Vector2 Point = { Mouse.x - Area.x, Mouse.y - Area.y };
-    int IsDrawing = IsMouseButtonDown(MOUSE_BUTTON_LEFT)
-                 && CheckCollisionPointRec(Mouse, Area);
-
-    if (IsDrawing) {
-        BeginTextureMode(Canvas);
-        DrawCircleV(Point, BRUSH_RADIUS, BLACK);
-        if (*WasDrawing) {
-            DrawLineEx(*LastPoint, Point, BRUSH_RADIUS * 2.0f, BLACK);
-        }
-        EndTextureMode();
-        *LastPoint = Point;
-    }
-
-    *WasDrawing = IsDrawing;
 }
 
 static void typeName(char *Name, int *Length)
@@ -124,12 +71,12 @@ int main(int ArgumentCount, char **Arguments)
     InitWindow(WINDOW_WIDTH, WINDOW_HEIGHT, "DoodleID - Draw");
     SetTargetFPS(60);
 
-    RenderTexture2D Canvas = LoadRenderTexture(CANVAS_SIZE, CANVAS_SIZE);
-    clearCanvas(Canvas);
-
-    Rectangle Area = { MARGIN, MARGIN, CANVAS_SIZE, CANVAS_SIZE };
-    Vector2 LastPoint = { 0.0f, 0.0f };
-    int WasDrawing = 0;
+    Canvas Board;
+    if (createCanvas(&Board, MARGIN, MARGIN) != 0) {
+        CloseWindow();
+        fprintf(stderr, "Could not create the canvas\n");
+        return 1;
+    }
 
     while (!WindowShouldClose()) {
         int Label = FirstLabel + PersonIndex;
@@ -142,23 +89,23 @@ int main(int ArgumentCount, char **Arguments)
                     Current = STAGE_DRAW;
                     DoodleCount = 0;
                     Message = "";
-                    clearCanvas(Canvas);
+                    clearCanvas(&Board);
                 } else {
                     Message = "Could not save the name";
                 }
             }
         } else if (Current == STAGE_DRAW) {
-            paint(Canvas, Area, &LastPoint, &WasDrawing);
+            paintCanvas(&Board);
 
             if (IsKeyPressed(KEY_C)) {
-                clearCanvas(Canvas);
+                clearCanvas(&Board);
             }
 
             if (IsKeyPressed(KEY_ENTER)) {
-                if (saveCurrentDoodle(Canvas, Label) == 0) {
+                if (saveDoodle(&Board, Label) == 0) {
                     DoodleCount++;
                     Message = "";
-                    clearCanvas(Canvas);
+                    clearCanvas(&Board);
 
                     if (DoodleCount == DOODLES_PER_PERSON) {
                         PersonIndex++;
@@ -184,10 +131,7 @@ int main(int ArgumentCount, char **Arguments)
             DrawText(Name, MARGIN + 8, MARGIN + 48, 20, BLACK);
             DrawText("Press Enter to continue", MARGIN, MARGIN + 90, 14, GRAY);
         } else if (Current == STAGE_DRAW) {
-            DrawTextureRec(Canvas.texture,
-                           (Rectangle){ 0, 0, CANVAS_SIZE, -CANVAS_SIZE },
-                           (Vector2){ MARGIN, MARGIN }, WHITE);
-            DrawRectangleLinesEx(Area, 2, DARKGRAY);
+            drawCanvas(&Board);
             DrawText(TextFormat("%s: doodle %d of %d", Name, DoodleCount + 1, DOODLES_PER_PERSON),
                      MARGIN, 12, 16, DARKGRAY);
             DrawText("Enter to save, C to clear", MARGIN, TextY, 14, GRAY);
@@ -200,7 +144,7 @@ int main(int ArgumentCount, char **Arguments)
         EndDrawing();
     }
 
-    UnloadRenderTexture(Canvas);
+    freeCanvas(&Board);
     CloseWindow();
     return 0;
 }
