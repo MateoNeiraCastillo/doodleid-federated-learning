@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #define RECEIVE_TIMEOUT_SECONDS 30
+#define MIN_ROUND_SECONDS 1.5
 #define MODEL_PATH "data/model.bin"
 #define NAMES_PATH "data/names.txt"
 
@@ -29,6 +30,8 @@ typedef struct {
     uint32_t SampleCount;
     float Accuracy;
     float *Params;
+    double ModelSentAt;
+    double UpdateReceivedAt;
     char Ip[INET_ADDRSTRLEN];
     char People[DASHBOARD_TEXT_SIZE];
     pthread_t Thread;
@@ -45,6 +48,8 @@ struct Server {
     int PeopleCount;
     char (*Names)[PERSON_NAME_SIZE];
     int *ClaimedBy;
+    float *History;
+    int HistoryCount;
     int Port;
     int Round;
     int RoundCount;
@@ -53,6 +58,21 @@ struct Server {
     int NetworkDone;
     int Status;
 };
+
+static double nowSeconds(void)
+{
+    struct timespec Time;
+    clock_gettime(CLOCK_MONOTONIC, &Time);
+    return (double)Time.tv_sec + (double)Time.tv_nsec / 1e9;
+}
+
+static void sleepSeconds(double Seconds)
+{
+    struct timespec Duration;
+    Duration.tv_sec = (time_t)Seconds;
+    Duration.tv_nsec = (long)((Seconds - (double)Duration.tv_sec) * 1e9);
+    nanosleep(&Duration, NULL);
+}
 
 static int parsePositive(const char *Text, int *Value)
 {
@@ -69,12 +89,17 @@ static int parsePositive(const char *Text, int *Value)
 
 static int exchangeRound(Client *Self, int Round)
 {
-    Network *Model = Self->Owner->Model;
+    Server *Owner = Self->Owner;
+    Network *Model = Owner->Model;
     uint32_t ParamCount = (uint32_t)Model->ParamCount;
 
     if (sendModel(Self->Socket, (uint32_t)Round, Model->Params, ParamCount) != 0) {
         return -1;
     }
+
+    pthread_mutex_lock(&Owner->Lock);
+    Self->ModelSentAt = nowSeconds();
+    pthread_mutex_unlock(&Owner->Lock);
 
     MessageType Type;
     uint8_t *Payload = NULL;
@@ -119,6 +144,7 @@ static void *clientThread(void *Argument)
         pthread_mutex_lock(&Owner->Lock);
         if (Result == 0) {
             Self->HasUpdate = 1;
+            Self->UpdateReceivedAt = nowSeconds();
         } else {
             Self->IsActive = 0;
             printf("Laptop %d disconnected\n", Self->Id);
@@ -198,6 +224,7 @@ static void *coordinatorThread(void *Argument)
     Server *Owner = Argument;
 
     for (int Round = 1; Round <= Owner->RoundCount; Round++) {
+        double RoundStart = nowSeconds();
         pthread_mutex_lock(&Owner->Lock);
 
         if (countActive(Owner) == 0) {
@@ -219,6 +246,10 @@ static void *coordinatorThread(void *Argument)
 
         float Accuracy = averageUpdates(Owner);
         int Active = countActive(Owner);
+        if (Accuracy >= 0.0f && Owner->HistoryCount < Owner->RoundCount) {
+            Owner->History[Owner->HistoryCount] = Accuracy;
+            Owner->HistoryCount++;
+        }
         pthread_mutex_unlock(&Owner->Lock);
 
         if (Accuracy < 0.0f) {
@@ -226,6 +257,11 @@ static void *coordinatorThread(void *Argument)
         } else {
             printf("Round %d/%d: %d laptop(s), accuracy %.1f%%\n",
                    Round, Owner->RoundCount, Active, 100.0f * Accuracy);
+        }
+
+        double Elapsed = nowSeconds() - RoundStart;
+        if (Elapsed < MIN_ROUND_SECONDS) {
+            sleepSeconds(MIN_ROUND_SECONDS - Elapsed);
         }
     }
 
@@ -440,6 +476,8 @@ static void *networkThread(void *Argument)
         Current->Id = Joined + 1;
         Current->Socket = Socket;
         Current->IsActive = 1;
+        Current->ModelSentAt = -1000.0;
+        Current->UpdateReceivedAt = -1000.0;
         Joined++;
         Owner->Joined = Joined;
         pthread_mutex_unlock(&Owner->Lock);
@@ -492,17 +530,24 @@ static void *networkThread(void *Argument)
 static void snapshot(void *Context, DashboardView *View)
 {
     Server *Owner = Context;
+    double Now = nowSeconds();
 
     pthread_mutex_lock(&Owner->Lock);
     View->Phase = Owner->Phase;
     View->ExpectedLaptops = Owner->ClientCount;
     View->LaptopCount = Owner->Joined;
+    View->Round = Owner->Round;
+    View->RoundCount = Owner->RoundCount;
+    View->HistoryCount = Owner->HistoryCount;
+    memcpy(View->History, Owner->History, sizeof(float) * (size_t)Owner->HistoryCount);
 
     for (int i = 0; i < Owner->Joined; i++) {
         const Client *Current = &Owner->Clients[i];
         LaptopView *Laptop = &View->Laptops[i];
         Laptop->Id = Current->Id;
         Laptop->IsConnected = Current->IsActive;
+        Laptop->ModelAge = (float)(Now - Current->ModelSentAt);
+        Laptop->UpdateAge = (float)(Now - Current->UpdateReceivedAt);
         snprintf(Laptop->Ip, sizeof(Laptop->Ip), "%s", Current->Ip);
         snprintf(Laptop->People, sizeof(Laptop->People), "%s", Current->People);
     }
@@ -517,6 +562,7 @@ static void freeServer(Server *Owner)
         }
     }
 
+    free(Owner->History);
     free(Owner->ClaimedBy);
     free(Owner->Names);
     free(Owner->Clients);
@@ -529,9 +575,10 @@ static int allocateServer(Server *Owner)
     Owner->Clients = calloc((size_t)Owner->ClientCount, sizeof(Client));
     Owner->Names = calloc((size_t)Owner->PeopleCount, sizeof(*Owner->Names));
     Owner->ClaimedBy = calloc((size_t)Owner->PeopleCount, sizeof(int));
+    Owner->History = calloc((size_t)Owner->RoundCount, sizeof(float));
 
-    if (Owner->Model == NULL || Owner->Clients == NULL
-        || Owner->Names == NULL || Owner->ClaimedBy == NULL) {
+    if (Owner->Model == NULL || Owner->Clients == NULL || Owner->Names == NULL
+        || Owner->ClaimedBy == NULL || Owner->History == NULL) {
         return -1;
     }
 
@@ -559,9 +606,10 @@ int main(int ArgumentCount, char **Arguments)
         || parsePositive(Arguments[2], &Owner.ClientCount) != 0
         || parsePositive(Arguments[3], &Owner.PeopleCount) != 0
         || parsePositive(Arguments[4], &Owner.RoundCount) != 0
-        || Owner.ClientCount > DASHBOARD_MAX_LAPTOPS) {
-        fprintf(stderr, "Usage: %s <port> <laptops (max %d)> <people> <rounds>\n",
-                Arguments[0], DASHBOARD_MAX_LAPTOPS);
+        || Owner.ClientCount > DASHBOARD_MAX_LAPTOPS
+        || Owner.RoundCount > DASHBOARD_MAX_ROUNDS) {
+        fprintf(stderr, "Usage: %s <port> <laptops (max %d)> <people> <rounds (max %d)>\n",
+                Arguments[0], DASHBOARD_MAX_LAPTOPS, DASHBOARD_MAX_ROUNDS);
         return 1;
     }
 
