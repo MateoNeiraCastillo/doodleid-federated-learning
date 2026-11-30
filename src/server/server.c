@@ -13,8 +13,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#define IMAGE_SIZE 784
-#define HIDDEN_SIZE 128
 #define RECEIVE_TIMEOUT_SECONDS 30
 #define MODEL_PATH "data/model.bin"
 
@@ -251,7 +249,7 @@ static int createListener(int Port)
     return Listener;
 }
 
-static int acceptLaptop(int Listener, int Id)
+static int acceptLaptop(int Listener, int Id, int PeopleCount)
 {
     struct sockaddr_in Address;
     socklen_t Length = sizeof(Address);
@@ -270,7 +268,7 @@ static int acceptLaptop(int Listener, int Id)
 
     if (receiveMessage(Socket, &Type, &Payload, &PayloadSize) != 0
         || Type != MESSAGE_JOIN
-        || sendWelcome(Socket, (uint32_t)Id) != 0) {
+        || sendWelcome(Socket, (uint32_t)Id, (uint32_t)PeopleCount) != 0) {
         free(Payload);
         close(Socket);
         return -1;
@@ -355,7 +353,7 @@ int main(int ArgumentCount, char **Arguments)
             }
         }
 
-        int Socket = acceptLaptop(Listener, Joined + 1);
+        int Socket = acceptLaptop(Listener, Joined + 1, PeopleCount);
         if (Socket < 0) {
             continue;
         }

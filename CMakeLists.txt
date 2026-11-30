@@ -22,6 +22,9 @@ target_include_directories(doodleid_protocol PUBLIC src/protocol)
 add_executable(doodleid_server src/server/server.c)
 target_link_libraries(doodleid_server PRIVATE doodleid_nn doodleid_protocol Threads::Threads)
 
+add_executable(doodleid_client src/client/client.c)
+target_link_libraries(doodleid_client PRIVATE doodleid_nn doodleid_data doodleid_protocol)
+
 add_executable(train_local tools/train_local.c)
 target_link_libraries(train_local PRIVATE doodleid_nn doodleid_data)
 

@@ -142,10 +142,11 @@ int receiveMessage(int Socket, MessageType *Type, uint8_t **Payload, uint32_t *P
     return 0;
 }
 
-int sendWelcome(int Socket, uint32_t ClientId)
+int sendWelcome(int Socket, uint32_t ClientId, uint32_t PeopleCount)
 {
-    uint8_t Payload[4];
+    uint8_t Payload[8];
     writeU32(Payload, ClientId);
+    writeU32(Payload + 4, PeopleCount);
     return sendMessage(Socket, MESSAGE_WELCOME, Payload, sizeof(Payload));
 }
 
@@ -191,13 +192,15 @@ int sendUpdate(int Socket, uint32_t SampleCount, float Accuracy,
     return Result;
 }
 
-int parseWelcome(const uint8_t *Payload, uint32_t PayloadSize, uint32_t *ClientId)
+int parseWelcome(const uint8_t *Payload, uint32_t PayloadSize,
+                 uint32_t *ClientId, uint32_t *PeopleCount)
 {
-    if (Payload == NULL || ClientId == NULL || PayloadSize != 4) {
+    if (Payload == NULL || ClientId == NULL || PeopleCount == NULL || PayloadSize != 8) {
         return -1;
     }
 
     *ClientId = readU32(Payload);
+    *PeopleCount = readU32(Payload + 4);
     return 0;
 }
 
