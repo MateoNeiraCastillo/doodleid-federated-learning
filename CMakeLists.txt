@@ -33,7 +33,7 @@ target_include_directories(doodleid_protocol PUBLIC src/protocol)
 
 add_library(doodleid_app src/app/canvas.c src/app/dashboard.c)
 target_include_directories(doodleid_app PUBLIC src/app)
-target_link_libraries(doodleid_app PUBLIC raylib doodleid_data)
+target_link_libraries(doodleid_app PUBLIC raylib doodleid_data doodleid_nn)
 
 add_executable(doodleid_server src/server/server.c)
 target_link_libraries(doodleid_server PRIVATE doodleid_nn doodleid_protocol doodleid_app Threads::Threads)

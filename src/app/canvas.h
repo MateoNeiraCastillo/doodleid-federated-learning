@@ -15,7 +15,7 @@ typedef struct {
 int createCanvas(Canvas *Board, float X, float Y);
 void freeCanvas(Canvas *Board);
 void clearCanvas(Canvas *Board);
-void paintCanvas(Canvas *Board);
+int paintCanvas(Canvas *Board);
 void drawCanvas(const Canvas *Board);
 int readCanvasDoodle(const Canvas *Board, float *Doodle);
 

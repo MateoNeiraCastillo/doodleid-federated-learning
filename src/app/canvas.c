@@ -32,7 +32,7 @@ void clearCanvas(Canvas *Board)
     EndTextureMode();
 }
 
-void paintCanvas(Canvas *Board)
+int paintCanvas(Canvas *Board)
 {
     Vector2 Mouse = GetMousePosition();
     Vector2 Point = { Mouse.x - Board->Area.x, Mouse.y - Board->Area.y };
@@ -50,6 +50,7 @@ void paintCanvas(Canvas *Board)
     }
 
     Board->WasDrawing = IsDrawing;
+    return IsDrawing;
 }
 
 void drawCanvas(const Canvas *Board)

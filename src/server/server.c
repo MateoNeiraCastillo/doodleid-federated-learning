@@ -16,8 +16,11 @@
 
 #define RECEIVE_TIMEOUT_SECONDS 30
 #define MIN_ROUND_SECONDS 1.5
+#define MAX_DEMO_PEOPLE 256
 #define MODEL_PATH "data/model.bin"
 #define NAMES_PATH "data/names.txt"
+
+_Static_assert(PERSON_NAME_SIZE == DASHBOARD_NAME_SIZE, "Name sizes must match");
 
 typedef struct Server Server;
 
@@ -348,6 +351,31 @@ static int saveNames(const Server *Owner, const char *Path)
     return fclose(File) == 0 ? 0 : -1;
 }
 
+static int loadNames(const char *Path, char (*Names)[PERSON_NAME_SIZE], int MaxCount)
+{
+    FILE *File = fopen(Path, "r");
+    if (File == NULL) {
+        return -1;
+    }
+
+    int Count = 0;
+    int Label;
+    char Name[PERSON_NAME_SIZE];
+
+    while (Count < MaxCount && fscanf(File, "%d %31[^\n]", &Label, Name) == 2) {
+        if (Label != Count) {
+            fclose(File);
+            return -1;
+        }
+
+        snprintf(Names[Count], PERSON_NAME_SIZE, "%s", Name);
+        Count++;
+    }
+
+    fclose(File);
+    return Count;
+}
+
 static int createListener(int Port)
 {
     int Listener = socket(AF_INET, SOCK_STREAM, 0);
@@ -554,6 +582,44 @@ static void snapshot(void *Context, DashboardView *View)
     pthread_mutex_unlock(&Owner->Lock);
 }
 
+static void demoSnapshot(void *Context, DashboardView *View)
+{
+    (void)Context;
+    memset(View, 0, sizeof(*View));
+    View->Phase = PHASE_RECOGNIZING;
+}
+
+static int runDemo(void)
+{
+    static char Names[MAX_DEMO_PEOPLE][PERSON_NAME_SIZE];
+
+    int PeopleCount = loadNames(NAMES_PATH, Names, MAX_DEMO_PEOPLE);
+    if (PeopleCount <= 0) {
+        fprintf(stderr, "Could not read %s\n", NAMES_PATH);
+        return 1;
+    }
+
+    Network *Model = createNetwork(IMAGE_SIZE, HIDDEN_SIZE, PeopleCount);
+    if (Model == NULL) {
+        fprintf(stderr, "Out of memory\n");
+        return 1;
+    }
+
+    if (loadNetwork(Model, MODEL_PATH) != 0) {
+        fprintf(stderr, "Could not load %s for %d people\n", MODEL_PATH, PeopleCount);
+        freeNetwork(Model);
+        return 1;
+    }
+
+    printf("Demo mode: loaded a model for %d people\n", PeopleCount);
+
+    Recognizer Brain = { Model, PeopleCount, Names };
+    runDashboard(demoSnapshot, NULL, &Brain);
+
+    freeNetwork(Model);
+    return 0;
+}
+
 static void freeServer(Server *Owner)
 {
     if (Owner->Clients != NULL) {
@@ -598,6 +664,10 @@ static int allocateServer(Server *Owner)
 
 int main(int ArgumentCount, char **Arguments)
 {
+    if (ArgumentCount == 2 && strcmp(Arguments[1], "--demo") == 0) {
+        return runDemo();
+    }
+
     Server Owner;
     memset(&Owner, 0, sizeof(Owner));
 
@@ -608,8 +678,9 @@ int main(int ArgumentCount, char **Arguments)
         || parsePositive(Arguments[4], &Owner.RoundCount) != 0
         || Owner.ClientCount > DASHBOARD_MAX_LAPTOPS
         || Owner.RoundCount > DASHBOARD_MAX_ROUNDS) {
-        fprintf(stderr, "Usage: %s <port> <laptops (max %d)> <people> <rounds (max %d)>\n",
-                Arguments[0], DASHBOARD_MAX_LAPTOPS, DASHBOARD_MAX_ROUNDS);
+        fprintf(stderr, "Usage: %s <port> <laptops (max %d)> <people> <rounds (max %d)>\n"
+                        "       %s --demo\n",
+                Arguments[0], DASHBOARD_MAX_LAPTOPS, DASHBOARD_MAX_ROUNDS, Arguments[0]);
         return 1;
     }
 
@@ -634,7 +705,8 @@ int main(int ArgumentCount, char **Arguments)
         return 1;
     }
 
-    runDashboard(snapshot, &Owner);
+    Recognizer Brain = { Owner.Model, Owner.PeopleCount, Owner.Names };
+    runDashboard(snapshot, &Owner, &Brain);
 
     pthread_mutex_lock(&Owner.Lock);
     int IsDone = Owner.NetworkDone;
