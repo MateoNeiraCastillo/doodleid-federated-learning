@@ -7,6 +7,8 @@
 #include <sys/socket.h>
 #include <sys/types.h>
 
+#define PERSON_ENTRY_SIZE (4 + PERSON_NAME_SIZE)
+
 static int sendAll(int Socket, const uint8_t *Buffer, size_t Length)
 {
     size_t Sent = 0;
@@ -142,6 +144,25 @@ int receiveMessage(int Socket, MessageType *Type, uint8_t **Payload, uint32_t *P
     return 0;
 }
 
+int sendJoin(int Socket, const Person *People, uint32_t Count)
+{
+    if (Count > MAX_PEOPLE_PER_LAPTOP || (Count > 0 && People == NULL)) {
+        return -1;
+    }
+
+    uint8_t Payload[4 + MAX_PEOPLE_PER_LAPTOP * PERSON_ENTRY_SIZE];
+    writeU32(Payload, Count);
+
+    for (uint32_t i = 0; i < Count; i++) {
+        uint8_t *Entry = Payload + 4 + i * PERSON_ENTRY_SIZE;
+        writeU32(Entry, People[i].Label);
+        memcpy(Entry + 4, People[i].Name, PERSON_NAME_SIZE);
+        Entry[4 + PERSON_NAME_SIZE - 1] = '\0';
+    }
+
+    return sendMessage(Socket, MESSAGE_JOIN, Payload, 4 + Count * PERSON_ENTRY_SIZE);
+}
+
 int sendWelcome(int Socket, uint32_t ClientId, uint32_t PeopleCount)
 {
     uint8_t Payload[8];
@@ -190,6 +211,29 @@ int sendUpdate(int Socket, uint32_t SampleCount, float Accuracy,
     int Result = sendMessage(Socket, MESSAGE_UPDATE, Payload, Size);
     free(Payload);
     return Result;
+}
+
+int parseJoin(const uint8_t *Payload, uint32_t PayloadSize,
+              Person *People, uint32_t MaxCount, uint32_t *Count)
+{
+    if (Payload == NULL || People == NULL || Count == NULL || PayloadSize < 4) {
+        return -1;
+    }
+
+    uint32_t Received = readU32(Payload);
+    if (Received > MaxCount || PayloadSize != 4 + Received * PERSON_ENTRY_SIZE) {
+        return -1;
+    }
+
+    for (uint32_t i = 0; i < Received; i++) {
+        const uint8_t *Entry = Payload + 4 + i * PERSON_ENTRY_SIZE;
+        People[i].Label = readU32(Entry);
+        memcpy(People[i].Name, Entry + 4, PERSON_NAME_SIZE);
+        People[i].Name[PERSON_NAME_SIZE - 1] = '\0';
+    }
+
+    *Count = Received;
+    return 0;
 }
 
 int parseWelcome(const uint8_t *Payload, uint32_t PayloadSize,

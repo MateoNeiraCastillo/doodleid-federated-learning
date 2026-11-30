@@ -15,6 +15,7 @@
 
 #define RECEIVE_TIMEOUT_SECONDS 30
 #define MODEL_PATH "data/model.bin"
+#define NAMES_PATH "data/names.txt"
 
 typedef struct Server Server;
 
@@ -37,6 +38,9 @@ struct Server {
     Network *Model;
     Client *Clients;
     int ClientCount;
+    int PeopleCount;
+    char (*Names)[PERSON_NAME_SIZE];
+    int *ClaimedBy;
     int Round;
     int RoundCount;
     int IsFinished;
@@ -224,6 +228,56 @@ static void *coordinatorThread(void *Argument)
     return NULL;
 }
 
+static void sanitizeName(char *Name)
+{
+    for (int i = 0; Name[i] != '\0'; i++) {
+        if (Name[i] < 32 || Name[i] > 126) {
+            Name[i] = '?';
+        }
+    }
+}
+
+static int claimPeople(Server *Owner, Person *People, uint32_t Count, int Id)
+{
+    for (uint32_t i = 0; i < Count; i++) {
+        uint32_t Label = People[i].Label;
+
+        if (Label >= (uint32_t)Owner->PeopleCount || Owner->ClaimedBy[Label] != 0
+            || People[i].Name[0] == '\0') {
+            return -1;
+        }
+
+        for (uint32_t j = 0; j < i; j++) {
+            if (People[j].Label == Label) {
+                return -1;
+            }
+        }
+    }
+
+    for (uint32_t i = 0; i < Count; i++) {
+        uint32_t Label = People[i].Label;
+        sanitizeName(People[i].Name);
+        Owner->ClaimedBy[Label] = Id;
+        memcpy(Owner->Names[Label], People[i].Name, PERSON_NAME_SIZE);
+    }
+
+    return 0;
+}
+
+static int saveNames(const Server *Owner, const char *Path)
+{
+    FILE *File = fopen(Path, "w");
+    if (File == NULL) {
+        return -1;
+    }
+
+    for (int i = 0; i < Owner->PeopleCount; i++) {
+        fprintf(File, "%d %s\n", i, Owner->Names[i]);
+    }
+
+    return fclose(File) == 0 ? 0 : -1;
+}
+
 static int createListener(int Port)
 {
     int Listener = socket(AF_INET, SOCK_STREAM, 0);
@@ -249,7 +303,7 @@ static int createListener(int Port)
     return Listener;
 }
 
-static int acceptLaptop(int Listener, int Id, int PeopleCount)
+static int acceptLaptop(Server *Owner, int Listener, int Id)
 {
     struct sockaddr_in Address;
     socklen_t Length = sizeof(Address);
@@ -265,20 +319,31 @@ static int acceptLaptop(int Listener, int Id, int PeopleCount)
     MessageType Type;
     uint8_t *Payload = NULL;
     uint32_t PayloadSize;
+    Person People[MAX_PEOPLE_PER_LAPTOP];
+    uint32_t PeopleCount = 0;
 
-    if (receiveMessage(Socket, &Type, &Payload, &PayloadSize) != 0
-        || Type != MESSAGE_JOIN
-        || sendWelcome(Socket, (uint32_t)Id, (uint32_t)PeopleCount) != 0) {
-        free(Payload);
+    int IsValid = receiveMessage(Socket, &Type, &Payload, &PayloadSize) == 0
+               && Type == MESSAGE_JOIN
+               && parseJoin(Payload, PayloadSize, People, MAX_PEOPLE_PER_LAPTOP, &PeopleCount) == 0
+               && claimPeople(Owner, People, PeopleCount, Id) == 0
+               && sendWelcome(Socket, (uint32_t)Id, (uint32_t)Owner->PeopleCount) == 0;
+
+    free(Payload);
+
+    if (!IsValid) {
+        printf("Rejected a laptop with an invalid JOIN\n");
         close(Socket);
         return -1;
     }
 
-    free(Payload);
-
     char Ip[INET_ADDRSTRLEN];
     inet_ntop(AF_INET, &Address.sin_addr, Ip, sizeof(Ip));
-    printf("Laptop %d joined from %s\n", Id, Ip);
+    printf("Laptop %d joined from %s with %u person(s)", Id, Ip, PeopleCount);
+    for (uint32_t i = 0; i < PeopleCount; i++) {
+        printf("%s %s", i == 0 ? ":" : ",", Owner->Names[People[i].Label]);
+    }
+    printf("\n");
+
     return Socket;
 }
 
@@ -320,18 +385,26 @@ int main(int ArgumentCount, char **Arguments)
     Server Owner;
     memset(&Owner, 0, sizeof(Owner));
     Owner.ClientCount = ClientCount;
+    Owner.PeopleCount = PeopleCount;
     Owner.RoundCount = RoundCount;
     Owner.Model = createNetwork(IMAGE_SIZE, HIDDEN_SIZE, PeopleCount);
     Owner.Clients = calloc((size_t)ClientCount, sizeof(Client));
+    Owner.Names = calloc((size_t)PeopleCount, sizeof(*Owner.Names));
+    Owner.ClaimedBy = calloc((size_t)PeopleCount, sizeof(int));
 
     int Listener = -1;
     int Joined = 0;
     int Status = 1;
     pthread_t Coordinator;
 
-    if (Owner.Model == NULL || Owner.Clients == NULL) {
+    if (Owner.Model == NULL || Owner.Clients == NULL
+        || Owner.Names == NULL || Owner.ClaimedBy == NULL) {
         fprintf(stderr, "Out of memory\n");
         goto Cleanup;
+    }
+
+    for (int i = 0; i < PeopleCount; i++) {
+        snprintf(Owner.Names[i], PERSON_NAME_SIZE, "Person %d", i + 1);
     }
 
     Listener = createListener(Port);
@@ -353,7 +426,7 @@ int main(int ArgumentCount, char **Arguments)
             }
         }
 
-        int Socket = acceptLaptop(Listener, Joined + 1, PeopleCount);
+        int Socket = acceptLaptop(&Owner, Listener, Joined + 1);
         if (Socket < 0) {
             continue;
         }
@@ -394,11 +467,11 @@ int main(int ArgumentCount, char **Arguments)
         }
         Joined = 0;
 
-        if (saveNetwork(Owner.Model, MODEL_PATH) == 0) {
-            printf("Model saved to %s\n", MODEL_PATH);
+        if (saveNetwork(Owner.Model, MODEL_PATH) == 0 && saveNames(&Owner, NAMES_PATH) == 0) {
+            printf("Model saved to %s and names to %s\n", MODEL_PATH, NAMES_PATH);
             Status = 0;
         } else {
-            fprintf(stderr, "Could not save the model to %s\n", MODEL_PATH);
+            fprintf(stderr, "Could not save the model or the names\n");
         }
     }
 
@@ -421,6 +494,8 @@ Cleanup:
         }
     }
 
+    free(Owner.ClaimedBy);
+    free(Owner.Names);
     free(Owner.Clients);
     freeNetwork(Owner.Model);
     return Status;

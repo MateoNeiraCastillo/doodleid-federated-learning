@@ -15,8 +15,13 @@
 #define CATEGORIES_PER_LAPTOP 2
 #define TRAIN_PER_CATEGORY 1000
 #define TEST_PER_CATEGORY 200
-#define LOCAL_EPOCHS 1
+#define TEST_PER_PERSON 3
+#define MAX_DOODLES 1000
+#define QUICKDRAW_LOCAL_EPOCHS 1
+#define DOODLE_LOCAL_EPOCHS 5
 #define LEARNING_RATE 0.01f
+#define DOODLES_PATH "data/doodles.bin"
+#define PEOPLE_PATH "data/people.txt"
 
 static const char *CategoryNames[] = {
     "star", "house", "umbrella", "lightning",
@@ -24,6 +29,43 @@ static const char *CategoryNames[] = {
 };
 
 #define CATEGORY_COUNT (int)(sizeof(CategoryNames) / sizeof(CategoryNames[0]))
+
+static int fileExists(const char *Path)
+{
+    FILE *File = fopen(Path, "rb");
+    if (File == NULL) {
+        return 0;
+    }
+    fclose(File);
+    return 1;
+}
+
+static int readPeople(const char *Path, Person *People, int MaxCount)
+{
+    FILE *File = fopen(Path, "r");
+    if (File == NULL) {
+        return -1;
+    }
+
+    int Count = 0;
+    int Label;
+    char Name[PERSON_NAME_SIZE];
+
+    while (Count < MaxCount && fscanf(File, "%d %31[^\n]", &Label, Name) == 2) {
+        if (Label < 0) {
+            fclose(File);
+            return -1;
+        }
+
+        People[Count].Label = (uint32_t)Label;
+        memset(People[Count].Name, 0, PERSON_NAME_SIZE);
+        strncpy(People[Count].Name, Name, PERSON_NAME_SIZE - 1);
+        Count++;
+    }
+
+    fclose(File);
+    return Count;
+}
 
 static int connectToServer(const char *Ip, const char *PortText)
 {
@@ -55,9 +97,10 @@ static int connectToServer(const char *Ip, const char *PortText)
     return Socket;
 }
 
-static int joinServer(int Socket, uint32_t *ClientId, uint32_t *PeopleCount)
+static int joinServer(int Socket, const Person *People, int PeopleInFile,
+                      uint32_t *ClientId, uint32_t *PeopleCount)
 {
-    if (sendMessage(Socket, MESSAGE_JOIN, NULL, 0) != 0) {
+    if (sendJoin(Socket, People, (uint32_t)PeopleInFile) != 0) {
         return -1;
     }
 
@@ -78,7 +121,7 @@ static int joinServer(int Socket, uint32_t *ClientId, uint32_t *PeopleCount)
     return Result;
 }
 
-static int loadLocalData(uint32_t ClientId, uint32_t PeopleCount, Dataset *Train, Dataset *Test)
+static int loadQuickDrawData(uint32_t ClientId, uint32_t PeopleCount, Dataset *Train, Dataset *Test)
 {
     int FirstCategory = ((int)ClientId - 1) * CATEGORIES_PER_LAPTOP;
     char Path[256];
@@ -99,10 +142,75 @@ static int loadLocalData(uint32_t ClientId, uint32_t PeopleCount, Dataset *Train
             return -1;
         }
 
-        printf("Training on %s\n", CategoryNames[Label]);
+        printf("Training on Quick, Draw! %s\n", CategoryNames[Label]);
     }
 
     return 0;
+}
+
+static int copySample(const Dataset *Source, int Index, Dataset *Target)
+{
+    if (Target->Count >= Target->Capacity) {
+        return -1;
+    }
+
+    memcpy(Target->Images + (size_t)Target->Count * IMAGE_SIZE,
+           Source->Images + (size_t)Index * IMAGE_SIZE,
+           sizeof(float) * IMAGE_SIZE);
+    Target->Labels[Target->Count] = Source->Labels[Index];
+    Target->Count++;
+    return 0;
+}
+
+static int loadDoodleData(uint32_t PeopleCount, Dataset *Train, Dataset *Test)
+{
+    Dataset *All = createDataset(IMAGE_SIZE, MAX_DOODLES);
+    int *Total = calloc(PeopleCount, sizeof(int));
+    int *Seen = calloc(PeopleCount, sizeof(int));
+    int Status = -1;
+
+    if (All == NULL || Total == NULL || Seen == NULL) {
+        fprintf(stderr, "Out of memory\n");
+        goto Cleanup;
+    }
+
+    if (loadDoodles(All, DOODLES_PATH) != 0) {
+        fprintf(stderr, "Could not read %s\n", DOODLES_PATH);
+        goto Cleanup;
+    }
+
+    for (int i = 0; i < All->Count; i++) {
+        if (All->Labels[i] >= (int)PeopleCount) {
+            fprintf(stderr, "Doodle for unknown person %d\n", All->Labels[i]);
+            goto Cleanup;
+        }
+        Total[All->Labels[i]]++;
+    }
+
+    for (int i = 0; i < All->Count; i++) {
+        int Label = All->Labels[i];
+        Seen[Label]++;
+        Dataset *Target = Seen[Label] > Total[Label] - TEST_PER_PERSON ? Test : Train;
+
+        if (copySample(All, i, Target) != 0) {
+            fprintf(stderr, "Too many doodles\n");
+            goto Cleanup;
+        }
+    }
+
+    if (Train->Count == 0) {
+        fprintf(stderr, "Not enough doodles to train\n");
+        goto Cleanup;
+    }
+
+    printf("Using %d doodles to train and %d to test\n", Train->Count, Test->Count);
+    Status = 0;
+
+Cleanup:
+    free(Seen);
+    free(Total);
+    freeDataset(All);
+    return Status;
 }
 
 static void shuffle(int *Order, int Count)
@@ -128,6 +236,10 @@ static int argmax(const float *Values, int Count)
 
 static float evaluate(Network *Net, const Dataset *Data, float *Probabilities)
 {
+    if (Data->Count == 0) {
+        return 0.0f;
+    }
+
     int Correct = 0;
 
     for (int i = 0; i < Data->Count; i++) {
@@ -140,13 +252,13 @@ static float evaluate(Network *Net, const Dataset *Data, float *Probabilities)
     return (float)Correct / (float)Data->Count;
 }
 
-static void trainLocally(Network *Net, const Dataset *Data, int *Order)
+static void trainLocally(Network *Net, const Dataset *Data, int *Order, int Epochs)
 {
     for (int i = 0; i < Data->Count; i++) {
         Order[i] = i;
     }
 
-    for (int Epoch = 0; Epoch < LOCAL_EPOCHS; Epoch++) {
+    for (int Epoch = 0; Epoch < Epochs; Epoch++) {
         shuffle(Order, Data->Count);
 
         for (int i = 0; i < Data->Count; i++) {
@@ -167,6 +279,18 @@ int main(int ArgumentCount, char **Arguments)
     signal(SIGPIPE, SIG_IGN);
     srand((unsigned)time(NULL));
 
+    int UseDoodles = fileExists(DOODLES_PATH);
+    Person People[MAX_PEOPLE_PER_LAPTOP];
+    int PeopleInFile = 0;
+
+    if (UseDoodles) {
+        PeopleInFile = readPeople(PEOPLE_PATH, People, MAX_PEOPLE_PER_LAPTOP);
+        if (PeopleInFile <= 0) {
+            fprintf(stderr, "Found %s but no names in %s\n", DOODLES_PATH, PEOPLE_PATH);
+            return 1;
+        }
+    }
+
     int Socket = connectToServer(Arguments[1], Arguments[2]);
     if (Socket < 0) {
         fprintf(stderr, "Could not connect to %s:%s\n", Arguments[1], Arguments[2]);
@@ -182,17 +306,18 @@ int main(int ArgumentCount, char **Arguments)
     float *Probabilities = NULL;
     int Status = 1;
 
-    if (joinServer(Socket, &ClientId, &PeopleCount) != 0) {
+    if (joinServer(Socket, People, PeopleInFile, &ClientId, &PeopleCount) != 0) {
         fprintf(stderr, "The server did not welcome us\n");
         goto Cleanup;
     }
 
-    printf("Joined as laptop %u (%u people)\n", ClientId, PeopleCount);
+    printf("Joined as laptop %u (%u people in total)\n", ClientId, PeopleCount);
 
+    int TrainCapacity = CATEGORIES_PER_LAPTOP * TRAIN_PER_CATEGORY;
     Net = createNetwork(IMAGE_SIZE, HIDDEN_SIZE, (int)PeopleCount);
-    Train = createDataset(IMAGE_SIZE, CATEGORIES_PER_LAPTOP * TRAIN_PER_CATEGORY);
-    Test = createDataset(IMAGE_SIZE, CATEGORIES_PER_LAPTOP * TEST_PER_CATEGORY);
-    Order = malloc(sizeof(int) * CATEGORIES_PER_LAPTOP * TRAIN_PER_CATEGORY);
+    Train = createDataset(IMAGE_SIZE, TrainCapacity);
+    Test = createDataset(IMAGE_SIZE, MAX_DOODLES);
+    Order = malloc(sizeof(int) * (size_t)TrainCapacity);
     Probabilities = malloc(sizeof(float) * PeopleCount);
 
     if (Net == NULL || Train == NULL || Test == NULL || Order == NULL || Probabilities == NULL) {
@@ -200,9 +325,14 @@ int main(int ArgumentCount, char **Arguments)
         goto Cleanup;
     }
 
-    if (loadLocalData(ClientId, PeopleCount, Train, Test) != 0) {
+    int Loaded = UseDoodles
+               ? loadDoodleData(PeopleCount, Train, Test)
+               : loadQuickDrawData(ClientId, PeopleCount, Train, Test);
+    if (Loaded != 0) {
         goto Cleanup;
     }
+
+    int Epochs = UseDoodles ? DOODLE_LOCAL_EPOCHS : QUICKDRAW_LOCAL_EPOCHS;
 
     for (;;) {
         MessageType Type;
@@ -233,7 +363,7 @@ int main(int ArgumentCount, char **Arguments)
         }
 
         float Accuracy = evaluate(Net, Test, Probabilities);
-        trainLocally(Net, Train, Order);
+        trainLocally(Net, Train, Order, Epochs);
 
         if (sendUpdate(Socket, (uint32_t)Train->Count, Accuracy,
                        Net->Params, (uint32_t)Net->ParamCount) != 0) {
@@ -241,7 +371,7 @@ int main(int ArgumentCount, char **Arguments)
             break;
         }
 
-        printf("Round %u: shared model accuracy on my doodles %.1f%%\n",
+        printf("Round %u: shared model accuracy on my test doodles %.1f%%\n",
                Round, 100.0f * Accuracy);
     }
 
