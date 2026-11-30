@@ -26,6 +26,7 @@ target_link_libraries(doodleid_nn PUBLIC m)
 
 add_library(doodleid_data src/data/dataset.c)
 target_include_directories(doodleid_data PUBLIC src/data)
+target_link_libraries(doodleid_data PUBLIC m)
 
 add_library(doodleid_protocol src/protocol/protocol.c)
 target_include_directories(doodleid_protocol PUBLIC src/protocol)
@@ -37,7 +38,7 @@ add_executable(doodleid_client src/client/client.c)
 target_link_libraries(doodleid_client PRIVATE doodleid_nn doodleid_data doodleid_protocol)
 
 add_executable(doodleid_draw src/app/draw.c)
-target_link_libraries(doodleid_draw PRIVATE raylib)
+target_link_libraries(doodleid_draw PRIVATE doodleid_data raylib)
 
 add_executable(train_local tools/train_local.c)
 target_link_libraries(train_local PRIVATE doodleid_nn doodleid_data)
