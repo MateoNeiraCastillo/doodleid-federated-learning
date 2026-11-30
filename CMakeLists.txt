@@ -7,6 +7,8 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 
 add_compile_options(-Wall -Wextra)
 
+find_package(Threads REQUIRED)
+
 add_library(doodleid_nn src/nn/network.c)
 target_include_directories(doodleid_nn PUBLIC src/nn)
 target_link_libraries(doodleid_nn PUBLIC m)
@@ -16,6 +18,9 @@ target_include_directories(doodleid_data PUBLIC src/data)
 
 add_library(doodleid_protocol src/protocol/protocol.c)
 target_include_directories(doodleid_protocol PUBLIC src/protocol)
+
+add_executable(doodleid_server src/server/server.c)
+target_link_libraries(doodleid_server PRIVATE doodleid_nn doodleid_protocol Threads::Threads)
 
 add_executable(train_local tools/train_local.c)
 target_link_libraries(train_local PRIVATE doodleid_nn doodleid_data)
