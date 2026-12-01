@@ -1,4 +1,5 @@
 #include "dashboard.h"
+#include "dataset.h"
 #include "network.h"
 #include "protocol.h"
 
@@ -19,6 +20,7 @@
 #define MAX_DEMO_PEOPLE 256
 #define MODEL_PATH "data/model.bin"
 #define NAMES_PATH "data/names.txt"
+#define DATA_FOLDER "data"
 
 _Static_assert(PERSON_NAME_SIZE == DASHBOARD_NAME_SIZE, "Name sizes must match");
 
@@ -681,6 +683,11 @@ int main(int ArgumentCount, char **Arguments)
         fprintf(stderr, "Usage: %s <port> <laptops (max %d)> <people> <rounds (max %d)>\n"
                         "       %s --demo\n",
                 Arguments[0], DASHBOARD_MAX_LAPTOPS, DASHBOARD_MAX_ROUNDS, Arguments[0]);
+        return 1;
+    }
+
+    if (ensureFolder(DATA_FOLDER) != 0) {
+        fprintf(stderr, "Could not create the %s folder\n", DATA_FOLDER);
         return 1;
     }
 

@@ -14,6 +14,7 @@
 #define DOODLE_SIZE 784
 #define DOODLES_PATH "data/doodles.bin"
 #define PEOPLE_PATH "data/people.txt"
+#define DATA_FOLDER "data"
 
 typedef enum {
     STAGE_NAME,
@@ -57,6 +58,11 @@ int main(int ArgumentCount, char **Arguments)
 
     if (ArgumentCount != 2 || *End != '\0' || Laptop < 1 || Laptop > 64) {
         fprintf(stderr, "Usage: %s <laptop-number>\n", Arguments[0]);
+        return 1;
+    }
+
+    if (ensureFolder(DATA_FOLDER) != 0) {
+        fprintf(stderr, "Could not create the %s folder\n", DATA_FOLDER);
         return 1;
     }
 

@@ -36,7 +36,7 @@ target_include_directories(doodleid_app PUBLIC src/app)
 target_link_libraries(doodleid_app PUBLIC raylib doodleid_data doodleid_nn)
 
 add_executable(doodleid_server src/server/server.c)
-target_link_libraries(doodleid_server PRIVATE doodleid_nn doodleid_protocol doodleid_app Threads::Threads)
+target_link_libraries(doodleid_server PRIVATE doodleid_nn doodleid_data doodleid_protocol doodleid_app Threads::Threads)
 
 add_executable(doodleid_client src/client/client.c)
 target_link_libraries(doodleid_client PRIVATE doodleid_nn doodleid_data doodleid_protocol)

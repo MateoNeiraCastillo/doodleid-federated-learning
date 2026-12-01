@@ -1,10 +1,12 @@
 #include "dataset.h"
 
+#include <errno.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #define DOODLE_SIDE 28
 #define DOODLE_INNER 20
@@ -308,4 +310,17 @@ int appendPerson(const char *Path, int Label, const char *Name)
     }
 
     return 0;
+}
+
+int ensureFolder(const char *Path)
+{
+    if (Path == NULL || Path[0] == '\0') {
+        return -1;
+    }
+
+    if (mkdir(Path, 0755) == 0 || errno == EEXIST) {
+        return 0;
+    }
+
+    return -1;
 }
