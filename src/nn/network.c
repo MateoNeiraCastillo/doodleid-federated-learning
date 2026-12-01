@@ -125,6 +125,17 @@ void predict(Network *Net, const float *Input, float *Probabilities)
     memcpy(Probabilities, Net->Output, (size_t)Net->OutputSize * sizeof(float));
 }
 
+int argmax(const float *Values, int Count)
+{
+    int Best = 0;
+    for (int i = 1; i < Count; i++) {
+        if (Values[i] > Values[Best]) {
+            Best = i;
+        }
+    }
+    return Best;
+}
+
 float trainStep(Network *Net, const float *Input, int Label, float LearningRate)
 {
     if (Net == NULL || Input == NULL || Label < 0 || Label >= Net->OutputSize) {

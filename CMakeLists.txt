@@ -28,6 +28,10 @@ add_library(doodleid_data src/data/dataset.c)
 target_include_directories(doodleid_data PUBLIC src/data)
 target_link_libraries(doodleid_data PUBLIC m)
 
+add_library(doodleid_training src/training/training.c)
+target_include_directories(doodleid_training PUBLIC src/training)
+target_link_libraries(doodleid_training PUBLIC doodleid_nn doodleid_data)
+
 add_library(doodleid_protocol src/protocol/protocol.c)
 target_include_directories(doodleid_protocol PUBLIC src/protocol)
 
@@ -39,13 +43,13 @@ add_executable(doodleid_server src/server/server.c)
 target_link_libraries(doodleid_server PRIVATE doodleid_nn doodleid_data doodleid_protocol doodleid_app Threads::Threads)
 
 add_executable(doodleid_client src/client/client.c)
-target_link_libraries(doodleid_client PRIVATE doodleid_nn doodleid_data doodleid_protocol)
+target_link_libraries(doodleid_client PRIVATE doodleid_nn doodleid_data doodleid_training doodleid_protocol)
 
 add_executable(doodleid_draw src/app/draw.c)
 target_link_libraries(doodleid_draw PRIVATE doodleid_app)
 
 add_executable(train_local tools/train_local.c)
-target_link_libraries(train_local PRIVATE doodleid_nn doodleid_data)
+target_link_libraries(train_local PRIVATE doodleid_nn doodleid_data doodleid_training)
 
 enable_testing()
 

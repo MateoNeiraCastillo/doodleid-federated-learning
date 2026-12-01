@@ -1,6 +1,7 @@
 #include "dataset.h"
 #include "network.h"
 #include "protocol.h"
+#include "training.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -213,60 +214,14 @@ Cleanup:
     return Status;
 }
 
-static void shuffle(int *Order, int Count)
+static int trainLocally(Network *Net, const Dataset *Data, int Epochs)
 {
-    for (int i = Count - 1; i > 0; i--) {
-        int Other = rand() % (i + 1);
-        int Temporary = Order[i];
-        Order[i] = Order[Other];
-        Order[Other] = Temporary;
-    }
-}
-
-static int argmax(const float *Values, int Count)
-{
-    int Best = 0;
-    for (int i = 1; i < Count; i++) {
-        if (Values[i] > Values[Best]) {
-            Best = i;
+    for (int i = 0; i < Epochs; i++) {
+        if (trainEpoch(Net, Data, LEARNING_RATE) < 0.0f) {
+            return -1;
         }
     }
-    return Best;
-}
-
-static float evaluate(Network *Net, const Dataset *Data, float *Probabilities)
-{
-    if (Data->Count == 0) {
-        return 0.0f;
-    }
-
-    int Correct = 0;
-
-    for (int i = 0; i < Data->Count; i++) {
-        predict(Net, Data->Images + (size_t)i * IMAGE_SIZE, Probabilities);
-        if (argmax(Probabilities, Net->OutputSize) == Data->Labels[i]) {
-            Correct++;
-        }
-    }
-
-    return (float)Correct / (float)Data->Count;
-}
-
-static void trainLocally(Network *Net, const Dataset *Data, int *Order, int Epochs)
-{
-    for (int i = 0; i < Data->Count; i++) {
-        Order[i] = i;
-    }
-
-    for (int Epoch = 0; Epoch < Epochs; Epoch++) {
-        shuffle(Order, Data->Count);
-
-        for (int i = 0; i < Data->Count; i++) {
-            int Index = Order[i];
-            trainStep(Net, Data->Images + (size_t)Index * IMAGE_SIZE,
-                      Data->Labels[Index], LEARNING_RATE);
-        }
-    }
+    return 0;
 }
 
 int main(int ArgumentCount, char **Arguments)
@@ -302,8 +257,6 @@ int main(int ArgumentCount, char **Arguments)
     Network *Net = NULL;
     Dataset *Train = NULL;
     Dataset *Test = NULL;
-    int *Order = NULL;
-    float *Probabilities = NULL;
     int Status = 1;
 
     if (joinServer(Socket, People, PeopleInFile, &ClientId, &PeopleCount) != 0) {
@@ -317,10 +270,8 @@ int main(int ArgumentCount, char **Arguments)
     Net = createNetwork(IMAGE_SIZE, HIDDEN_SIZE, (int)PeopleCount);
     Train = createDataset(IMAGE_SIZE, TrainCapacity);
     Test = createDataset(IMAGE_SIZE, MAX_DOODLES);
-    Order = malloc(sizeof(int) * (size_t)TrainCapacity);
-    Probabilities = malloc(sizeof(float) * PeopleCount);
 
-    if (Net == NULL || Train == NULL || Test == NULL || Order == NULL || Probabilities == NULL) {
+    if (Net == NULL || Train == NULL || Test == NULL) {
         fprintf(stderr, "Out of memory\n");
         goto Cleanup;
     }
@@ -362,8 +313,11 @@ int main(int ArgumentCount, char **Arguments)
             break;
         }
 
-        float Accuracy = evaluate(Net, Test, Probabilities);
-        trainLocally(Net, Train, Order, Epochs);
+        float Accuracy = evaluate(Net, Test);
+        if (Accuracy < 0.0f || trainLocally(Net, Train, Epochs) != 0) {
+            fprintf(stderr, "Out of memory\n");
+            break;
+        }
 
         if (sendUpdate(Socket, (uint32_t)Train->Count, Accuracy,
                        Net->Params, (uint32_t)Net->ParamCount) != 0) {
@@ -376,8 +330,6 @@ int main(int ArgumentCount, char **Arguments)
     }
 
 Cleanup:
-    free(Probabilities);
-    free(Order);
     freeDataset(Train);
     freeDataset(Test);
     freeNetwork(Net);

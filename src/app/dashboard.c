@@ -79,17 +79,6 @@ static Color mixColor(Color From, Color To, float Amount)
     };
 }
 
-static int argmax(const float *Values, int Count)
-{
-    int Best = 0;
-    for (int i = 1; i < Count; i++) {
-        if (Values[i] > Values[Best]) {
-            Best = i;
-        }
-    }
-    return Best;
-}
-
 static void drawHeader(const DashboardView *View, const char *Status, Color StatusColor)
 {
     DrawText("DoodleID", 60, 40, 48, DARKBLUE);

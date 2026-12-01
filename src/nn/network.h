@@ -19,6 +19,7 @@ typedef struct {
 Network *createNetwork(int InputSize, int HiddenSize, int OutputSize);
 void freeNetwork(Network *Net);
 void predict(Network *Net, const float *Input, float *Probabilities);
+int argmax(const float *Values, int Count);
 float trainStep(Network *Net, const float *Input, int Label, float LearningRate);
 int saveNetwork(const Network *Net, const char *Path);
 int loadNetwork(Network *Net, const char *Path);
