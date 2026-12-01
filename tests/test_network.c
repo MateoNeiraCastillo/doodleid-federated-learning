@@ -1,17 +1,10 @@
+#include "check.h"
 #include "network.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#define CHECK(Condition, Message)                       \
-    do {                                                \
-        if (!(Condition)) {                             \
-            fprintf(stderr, "FAIL: %s\n", Message);     \
-            return 1;                                   \
-        }                                               \
-    } while (0)
 
 static float lossOf(Network *Net, const float *Input, int Label, float *Probabilities)
 {
