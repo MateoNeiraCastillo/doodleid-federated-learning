@@ -60,7 +60,7 @@ static int readPeople(const char *Path, Person *People, int MaxCount)
 
         People[Count].Label = (uint32_t)Label;
         memset(People[Count].Name, 0, PERSON_NAME_SIZE);
-        strncpy(People[Count].Name, Name, PERSON_NAME_SIZE - 1);
+        snprintf(People[Count].Name, PERSON_NAME_SIZE, "%s", Name);
         Count++;
     }
 

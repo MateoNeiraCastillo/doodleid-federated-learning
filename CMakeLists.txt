@@ -5,6 +5,10 @@ project(DoodleID LANGUAGES C)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 include(FetchContent)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -54,5 +58,18 @@ target_link_libraries(train_local PRIVATE doodleid_nn doodleid_data doodleid_tra
 enable_testing()
 
 add_executable(test_network tests/test_network.c)
+target_include_directories(test_network PRIVATE tests)
 target_link_libraries(test_network PRIVATE doodleid_nn)
 add_test(NAME network COMMAND test_network)
+
+add_executable(test_protocol tests/test_protocol.c)
+target_include_directories(test_protocol PRIVATE tests)
+target_link_libraries(test_protocol PRIVATE doodleid_protocol Threads::Threads)
+add_test(NAME protocol COMMAND test_protocol)
+
+add_executable(test_dataset tests/test_dataset.c)
+target_include_directories(test_dataset PRIVATE tests)
+target_link_libraries(test_dataset PRIVATE doodleid_data)
+add_test(NAME dataset COMMAND test_dataset)
+
+set_tests_properties(network protocol dataset PROPERTIES TIMEOUT 30)
